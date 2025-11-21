@@ -1,0 +1,716 @@
+---
+title: "Bayesian Project"
+author: "alex dukart"
+date: "2023-11-27"
+output: html_document
+---
+datasets
+```{r}
+library(data.table)
+library(Lahman)
+library(dplyr)
+library(nnet)
+data(People)
+data(Batting)
+data(Pitching)
+data(Fielding)
+data(Appearances)
+data("Salaries")
+data(playerInfo)
+
+
+master   <- data.table( People  , key = "playerID" )
+pitching <- data.table( Pitching, key = "playerID" )
+batting  <- data.table( Batting , key = "playerID" )
+fielding <- data.table( Fielding , key = "playerID" )
+appearances <- data.table( Appearances , key = "playerID" )
+salaries <- data.table( Salaries , key = "playerID" )
+
+
+
+```
+
+
+
+
+
+
+data preprocessing
+```{r}
+appearances$ID <- 1:112106
+positions <- c("G_p","G_c","G_1b","G_2b","G_3b","G_ss","G_lf","G_rf","G_cf","G_dh")
+newap <- appearances %>%
+  group_by(ID) %>%
+  #mutate(PPs = max(G_p,G_1b))
+  mutate(PPs = positions[which.is.max(c(G_p,G_c,G_1b,G_2b,G_3b,G_ss,G_lf,G_rf,G_cf,G_dh))])
+final <- battingStats() %>% 
+             left_join(salaries, 
+                       by =c("playerID", "yearID", "teamID")) %>%
+             left_join(newap,by =c("playerID", "yearID")) %>%
+             left_join(master, by = "playerID") %>%
+             mutate(age = yearID - birthYear - 
+                            1L *(birthMonth >= 10)) %>%
+             arrange(playerID, yearID, stint)
+
+F_2004 <- final %>%
+  filter(yearID == 2004) %>%
+  filter(G > 81) %>%
+  filter(AB > 50)
+# ! stands for not join,
+# return all rows from x, where there're no matching values in y
+career <- batting[ AB > 0, ][!pitching]
+career <- career[ , .( H = sum(H), AB = sum(AB) ), by = playerID ]
+career[ , average := H / AB ]
+
+
+# map the player name to player id
+master <- master[ , .( playerID, nameFirst, nameLast ) ]
+career <- master[ , name := paste( nameFirst, nameLast ) ][career]
+career[ , `:=`( nameFirst = NULL, nameLast = NULL ) ]
+career
+```
+
+filter data 
+```{r}
+library(gtools)
+library(fastDummies)
+library(sjmisc)
+
+F_2004 <- final %>%
+  filter(yearID == 2000 |yearID == 2001 |yearID == 2002| yearID == 2003 |yearID == 2004 | yearID == 2005) %>%
+  filter(G > 81) %>%
+  filter(AB > 50) %>%
+  filter(age <= 40)
+F_2004 <- F_2004 %>%
+  select(OPS,PPs,teamID.x,age,playerID,yearID)
+F_2004 <- dummy_cols(F_2004, 
+                   select_columns = "PPs")
+pog <- to_dummy(as.character(F_2004$age),suffix=c("label"))
+F_2004 <- data.frame(F_2004,pog)
+F_2004$elite <- rep(0,dim(F_2004)[1])
+#F_2004 <- dummy_cols(F_2004, 
+                   #select_columns = "teamID.x")
+F_2004$OPS <- F_2004$OPS/5
+avg <- median(F_2004$OPS)
+avg <- log(avg/(1-avg))
+F_2004 <- F_2004 %>%
+  group_by(playerID) %>%
+  mutate(count = n())
+F_2004 <- F_2004 %>%
+  filter(count >2)
+```
+
+
+build pipeline
+
+test for nu sampling
+
+```{r}
+library(dirmult)
+by_position <- F_2004 %>%
+  group_by(playerID)
+
+
+counts <- c()
+for (i in 1:(dim(by_position)[1]-1)){
+  if (by_position$playerID[i] == by_position$playerID[i+1]) {
+    val = by_position$elite[i] + by_position$elite[i+1]
+    val2 = by_position$elite[i] - by_position$elite[i+1]
+    if (val != 1){
+      if (val == 0){
+        counts <- append(counts,0)
+      }
+      else {
+        counts <- append(counts,3)
+      }
+    }
+    else{
+      if (val2 == 1){
+        counts <- append(counts,1)
+      }
+      else{
+        counts <- append(counts,2)
+      }
+    }
+  }
+  
+}
+V_00 <- sum(counts==0)
+V_10 <- sum(counts==1)
+V_01 <- sum(counts==2)
+V_11 <- sum(counts==3)
+
+nu_0 <- rdirichlet(1,c(1+V_00,1+V_01))
+
+nu_1 <- rdirichlet(1,c(1+V_11,1+V_10))
+nu_0
+nu_1
+```
+
+
+
+
+
+data preprocessing
+```{r}
+F_2004 <- final %>%
+  filter(yearID == 2000 |yearID == 2001 |yearID == 2002| yearID == 2003 |yearID == 2004 | yearID == 2005) %>%
+  filter(G > 81) %>%
+  filter(AB > 50) %>%
+  filter(age <= 40)
+F_2004 <- F_2004 %>%
+  select(OPS,PPs,teamID.x,age,playerID,yearID)
+F_2004 <- dummy_cols(F_2004, 
+                   select_columns = "PPs")
+pog <- to_dummy(as.character(F_2004$age),suffix=c("label"))
+F_2004 <- data.frame(F_2004,pog)
+F_2004$elite <- rep(0,dim(F_2004)[1])
+for (i in 1:dim(F_2004)[1]){
+  if (F_2004$OPS[i] >.850){
+    F_2004$elite[i] = 1
+  }
+  else{
+    F_2004$elite[i] = 0
+  }
+}
+
+#F_2004 <- dummy_cols(F_2004, 
+                   #select_columns = "teamID.x")
+F_2004$OPS <- F_2004$OPS/5
+avg <- median(F_2004$OPS)
+avg <- log(avg/(1-avg))
+F_2004 <- F_2004 %>%
+  group_by(playerID) %>%
+  mutate(count = n())
+F_2004 <- F_2004 %>%
+  filter(count >2)
+by_position <- F_2004 %>%
+    group_by(playerID)
+sum(F_2004$elite == 1)
+```
+
+
+
+
+test for E sampling
+```{r}
+elite_star = .1
+E <- c()
+playerIDs <- c()
+for (i in 1:(dim(by_position)[1]-1)){
+  if (by_position$playerID[i]%in%playerIDs==FALSE) {
+    playerIDs <- append(playerIDs,by_position$playerID[i])
+    count <- by_position$count[i]
+    data <- by_position[i:(i+(count-1)),]
+    prob_E1 <- rep(0,count)
+    prob_E0 <- rep(0,count)
+    prob_E0[1] = 1
+    for (i in 1:(count-1)){
+      P_E1 <- F_lik(ys =as.numeric(data[i+1,1]),xs = data[i,7:15],agesd=data[i,16:36],elited = 1,alphas=alphas_star,ages=ages_star,elite=elitestar)*(nu_1[1]*prob_E1[i]+ nu_0[2]*(prob_E0[i]))
+      P_E0 <- F_lik(ys =as.numeric(data[i+1,1]),xs = data[i,7:15],agesd=data[i,16:36],elited = 0,alphas=alphas_star,ages=ages_star,elite=elitestar)*(nu_0[1]*prob_E0[i]+ nu_1[2]*(prob_E1[i]))
+      prob_E1[i+1] <- P_E1
+      prob_E0[i+1] <- P_E0
+    }
+    prob_E <- prob_E1/(prob_E0 + prob_E1)
+    Elast = rbern(1,p = prob_E[count])
+    Es <- rep(0,count)
+    Es[1] <- Elast
+    for (i in 1:(count-1)){
+      prob <- nu_1[-Es[i]+2]*prob_E[count-i]
+      Enew <- rbern(1,p=prob)
+      Es[i+1] <- Enew
+    }
+    Es <- rev(Es)
+    E <- append(E,Es)
+  }
+  
+}
+E
+sum(E==1)
+i=1
+count <- by_position$count[i]
+    data <- by_position[i:(i+(count-1)),]
+    prob_E1 <- rep(0,count)
+    prob_E0 <- rep(0,count)
+    prob_E0[1] = 1
+    for (i in 1:(count-1)){
+      P_E1 <- F_lik(ys =as.numeric(data[i+1,1]),xs = data[i,7:15],agesd=data[i,16:36],elited = 1,alphas=alphas_star,ages=ages_star,elite=elitestar)*(nu_1[1]*prob_E1[i]+ nu_0[2]*(prob_E0[i]))
+      P_E0 <- F_lik(ys =as.numeric(data[i+1,1]),xs = data[i,7:15],agesd=data[i,16:36],elited = 0,alphas=alphas_star,ages=ages_star,elite=elitestar)*(nu_0[1]*prob_E0[i]+ nu_1[2]*(prob_E1[i]))
+      prob_E1[i+1] <- P_E1
+      prob_E0[i+1] <- P_E0
+    }
+
+prob_E1
+i=4
+F_lik(ys =as.numeric(data[i+1,1]),xs = data[i,7:15],agesd=data[i,16:36],elited = 1,alphas=alphas_star,ages=ages_star,elite=elitestar)*(nu_1[1]*prob_E1[i]+ nu_0[2]*(1-prob_E1[i]))
+nu_0[2]
+prob_E1[i]
+(nu_1[1]*prob_E1[i]+ nu_0[2]*(1-prob_E1[i]))
+
+elitestar = .1
+len <- dim(test)[1]
+prob_E1 <- rep(0,len)
+prob_E0 <- rep(0,len)
+prob_E0[1] = 1
+for (i in 1:(len-1)){
+  P_E1 <- F_lik(ys =test[i+1,1],xs = test[i,7:15],agesd=test[i,16:36],elited = 1,alphas=alphas_star,ages=ages_star,elite=elitestar)*(nu_1[1]*prob_E1[i]+ nu_0[2]*(1-prob_E1[i]))
+  P_E0 <- F_lik(ys =test[i+1,1],xs = test[i,7:15],agesd=test[i,16:36],elited = 0,alphas=alphas_star,ages=ages_star,elite=elitestar)*(nu_0[1]*prob_E0[i]+ nu_1[2]*(1-prob_E0[i]))
+  prob_E1[i+1] <- P_E1
+  prob_E0[i+1] <- P_E0
+}
+prob_E <- prob_E1/(prob_E0 + prob_E1)
+Elast = rbern(1,p = prob_E[len])
+Es <- rep(0,len)
+Es[1] <- Elast
+nu_1[-Es[1]+2]*prob_E[len-1]
+for (i in 1:(len-1)){
+  prob <- nu_1[-Es[i]+2]*prob_E[len-i]
+  Enew <- rbern(1,p=prob)
+  Es[i+1] <- Enew
+}
+Es <- rev(Es)
+Es
+
+
+```
+
+
+
+
+
+
+
+functions
+```{r}
+
+theta <- function(alphas,ages,elite,xs,agesd,elited){
+  inside = exp(as.numeric(alphas%*%xs + ages%*%agesd) + elite*elited+avg)/(1+exp(as.numeric(alphas%*%xs + ages%*%agesd)+elite*elited+avg))
+  val = inside
+  val
+}
+
+lik <- function(y,theta,sigma){
+  val = dnorm(y,mean=sigma,sd=.025,log=TRUE)
+  #val = 0.2
+  #pogchamp
+  val
+}
+f_lik <- function(ys,xs,agesd,elited,alphas,ages,elite,sigma){
+  val <- 0
+  for (x in 1:length(ys)){
+    t <- theta(alphas,ages,elite,as.vector(xs[x,]),as.vector(agesd[x,]),as.vector(elited[x,]))
+    newval <- lik(y=ys[x],t,sigma=sigma)
+    val = newval + val
+  }
+  val
+}
+Lik <- function(y,theta,sigma){
+  val = dnorm(y,mean=theta,sd=sigma,log=FALSE)
+  #val = 0.2
+  #pogchamp
+  val
+}
+F_lik <- function(ys,xs,agesd,elited,alphas,ages,elite,sigma){
+  t <- theta(alphas,ages,elite,as.numeric(xs),as.numeric(agesd),elited)
+  val <- Lik(y=ys,t,sigma=sigma)
+  val
+  
+}
+
+
+
+```
+
+
+
+functions (no sigma test)
+```{r}
+
+theta <- function(alphas,ages,elite,xs,agesd,elited){
+  inside = exp(as.numeric(alphas%*%xs + ages%*%agesd) + elite*elited+avg)/(1+exp(as.numeric(alphas%*%xs + ages%*%agesd)+elite*elited+avg))
+  val = inside
+  val
+}
+
+lik <- function(y,theta){
+  val = dnorm(y,mean=theta,sd=.025,log=TRUE)
+  #val = 0.2
+  #pogchamp
+  val
+}
+f_lik <- function(ys,xs,agesd,elited,alphas,ages,elite){
+  val <- 0
+  for (x in 1:length(ys)){
+    t <- theta(alphas,ages,elite,as.vector(xs[x,]),as.vector(agesd[x,]),as.vector(elited[x,]))
+    newval <- lik(y=ys[x],t)
+    val = newval + val
+  }
+  val
+}
+Lik <- function(y,theta){
+  val = dnorm(y,mean=theta,sd=.025,log=FALSE)
+  #val = 0.2
+  #pogchamp
+  val
+}
+F_lik <- function(ys,xs,agesd,elited,alphas,ages,elite){
+  t <- theta(alphas,ages,elite,as.numeric(xs),as.numeric(agesd),elited)
+  val <- Lik(y=ys,t)
+  val
+  
+}
+
+
+f_lik(ys,xs,ages,elited,alphas_star,ages_star,elite_star)
+library(LaplacesDemon)
+
+```
+full sampling done here
+```{r}
+library(dirmult)
+library(simcausal)
+F_2004 <- final %>%
+  filter(yearID == 2000 |yearID == 2001 |yearID == 2002| yearID == 2003 |yearID == 2004 | yearID == 2005) %>%
+  filter(G > 81) %>%
+  filter(AB > 50) %>%
+  filter(age <= 40)
+F_2004 <- F_2004 %>%
+  select(OPS,PPs,teamID.x,age,playerID,yearID)
+F_2004 <- dummy_cols(F_2004, 
+                   select_columns = "PPs")
+pog <- to_dummy(as.character(F_2004$age),suffix=c("label"))
+F_2004 <- data.frame(F_2004,pog)
+F_2004$elite <- rep(0,dim(F_2004)[1])
+for (i in 1:dim(F_2004)[1]){
+  if (F_2004$OPS[i] >.850){
+    F_2004$elite[i] = 1
+  }
+  else{
+    F_2004$elite[i] = 0
+  }
+}
+
+#F_2004 <- dummy_cols(F_2004, 
+                   #select_columns = "teamID.x")
+F_2004$OPS <- F_2004$OPS/5
+avg <- median(F_2004$OPS)
+avg <- log(avg/(1-avg))
+F_2004 <- F_2004 %>%
+  group_by(playerID) %>%
+  mutate(count = n())
+F_2004 <- F_2004 %>%
+  filter(count >2)
+library(truncnorm)
+ys <- F_2004$OPS
+xs <- as.matrix(F_2004[,7:15])
+ages <- as.matrix(F_2004[,16:36])
+elited <- as.matrix(F_2004[,37])
+alphas_star <- alphas_p <- rep(0,9)
+alpha_len <- length(alphas_p)
+ages_star <- ages_p <- rep(0,21)
+ages_len <- length(ages_star)
+sigma_star <- sigma_p <- .02
+elite_star <- elite_p <- .2
+samps=50000
+sims <- matrix(NA,samps,alphas_len+ages_len+1)
+simsnu <- matrix(NA,samps,4)
+simsE <- matrix(NA,samps,dim(F_2004)[1])
+for (i in 1:samps){
+  alphas_star <- rnorm(alpha_len,mean=alphas_p,sd=.02)
+  ages_star <- rnorm(ages_len,mean=ages_p,sd=.02)
+  elite_star <- rtruncnorm(1, a=0, b=Inf, mean = elite_p, sd = .02)
+  sigma_star <- rtruncnorm(1, a=0, b=Inf, mean = elite_p, sd = .02)
+  r <- exp(f_lik(ys,xs,ages,elited,alphas_star,ages_star,elite_star,sigmastar) - f_lik(ys,xs,ages,elited,alphas_p,ages_p,elite_p,sigma_p))
+  #print(r)
+  if (r >= 1){
+    sims[i,] <- c(alphas_star,ages_star,elite_star,sigma_star)
+    alphas_p <- alphas_star
+    ages_p <- ages_star
+    elite_p <- elite_star
+    sigma_p <- sigma_star
+  }
+  else if (r < 1){
+    u <- runif(1)
+    if (u < r){
+      sims[i,] <- c(alphas_star,ages_star,elite_star,sigma_star)
+      alphas_p <- alphas_star
+      ages_p <- ages_star
+      elite_p <- elite_star
+      sigma_p <- sigma_star
+    }
+    else {
+      sims[i,] <- c(alphas_p,ages_p,elite_p,sigma_p)
+    }
+  }
+  by_position <- F_2004 %>%
+    group_by(playerID)
+  counts <- c()
+  for (j in 1:(dim(by_position)[1]-1)){
+    if (by_position$playerID[j] == by_position$playerID[j+1]) {
+      val = by_position$elite[j] + by_position$elite[j+1]
+      val2 = by_position$elite[j] - by_position$elite[j+1]
+      if (val != 1){
+        if (val == 0){
+          counts <- append(counts,0)
+        }
+      else {
+        counts <- append(counts,3)
+      }
+    }
+    else{
+      if (val2 == 1){
+        counts <- append(counts,1)
+      }
+      else{
+        counts <- append(counts,2)
+      }
+    }
+  }
+  
+}
+V_00 <- sum(counts==0)
+V_10 <- sum(counts==1)
+V_01 <- sum(counts==2)
+V_11 <- sum(counts==3)
+nu_0 <- rdirichlet(1,c(1+V_00,1+V_01))
+nu_1 <- rdirichlet(1,c(1+V_11,1+V_10))
+simsnu[i,] <- c(nu_0,nu_1)
+
+
+#sample Es
+E <- c()
+playerIDs <- c()
+for (k in 1:(dim(by_position)[1]-1)){
+  if (by_position$playerID[k]%in%playerIDs==FALSE) {
+    playerIDs <- append(playerIDs,by_position$playerID[k])
+    count <- by_position$count[k]
+    data <- by_position[k:(k+(count-1)),]
+    prob_E1 <- rep(0,count)
+    prob_E0 <- rep(0,count)
+    prob_E0[1] = 1
+    for (l in 1:(count-1)){
+      P_E1 <- F_lik(ys =as.numeric(data[l+1,1]),xs = data[l,7:15],agesd=data[l,16:36],elited = 1,alphas=alphas_star,ages=ages_star,elite=elite_star)*(nu_1[1]*prob_E1[l]+ nu_0[2]*(prob_E0[l]))
+      P_E0 <- F_lik(ys =as.numeric(data[l+1,1]),xs = data[l,7:15],agesd=data[l,16:36],elited = 0,alphas=alphas_star,ages=ages_star,elite=elite_star)*(nu_0[1]*prob_E0[l]+ nu_1[2]*(prob_E1[l]))
+      prob_E1[l+1] <- P_E1
+      prob_E0[l+1] <- P_E0
+    }
+    prob_E <- prob_E1/(prob_E0 + prob_E1)
+    Elast = rbern(1,p = prob_E[count])
+    Es <- rep(0,count)
+    Es[1] <- Elast
+    for (m in 1:(count-1)){
+      prob <- nu_1[-Es[m]+2]*prob_E[count-m]
+      Enew <- rbern(1,p=prob)
+      Es[m+1] <- Enew
+    }
+    Es <- rev(Es)
+    E <- append(E,Es)
+  }
+  
+}
+F_2004$elite <- E
+simsE[i,] <- E
+if (i%%1000==0){
+  print("benchmark")
+}
+  
+}
+colMeans(sims[0:50000,1])
+
+
+
+#colMeans(sims[5000:10000,])
+hist(sims[0:50000,10])
+colMeans(sims)
+#length(colMeans(simsE))
+
+```
+
+```{r}
+means <- F_2004 %>% 
+  group_by(age) %>%
+  summarise(agemeans = mean(OPS))
+plot(means$agemeans)
+```
+
+
+tables for parameters
+```{r}
+plot(colMeans(sims[,1:9]),main="Avg by Position (1b,2b,3b,c,cf,df,lf,ss,rf)")
+table(quantile(sims[,1]),quantile(sims[,2])
+names <- c("1b","2b","3b","c","cf","df","lf","ss","rf","age20","age21","age22","age23","age24","age25","age26","age27","age28","age29","age30","age31","age32","age33","age34","age35","age36","age37","age38","age39","age40","elite","sigma")
+dataframepar <- t(data.frame(quantile(sims[,1]),quantile(sims[,2]),quantile(sims[,3]),quantile(sims[,4]),quantile(sims[,5]),quantile(sims[,6]),quantile(sims[,7]),quantile(sims[,8]),quantile(sims[,9]),quantile(sims[,10]),quantile(sims[,11]),quantile(sims[,12]),quantile(sims[,13]),quantile(sims[,14]),quantile(sims[,15]),quantile(sims[,16]),quantile(sims[,17]),quantile(sims[,18]),quantile(sims[,19]),quantile(sims[,20]),quantile(sims[,21]),quantile(sims[,22]),quantile(sims[,23]),quantile(sims[,24]),quantile(sims[,25]),quantile(sims[,26]),quantile(sims[,27]),quantile(sims[,28]),quantile(sims[,29]),quantile(sims[,30]),quantile(sims[,31]),quantile(sims[,32]) )
+row.names(dataframepar) <- names
+print(xtable(dataframepar,type="latex"))
+      
+out <- sims[ ,lapply(sims, quantile, prob = c(.05, .25, .5, .75, .95), na.rm = TRUE), sims = grep("V", names(sims), value = TRUE)]
+```
+
+
+
+
+
+
+
+
+
+
+```{r}
+library(RprobitB)
+library(sns)
+library(xtable)
+F_2004$avgelite <- colMeans(simsE)
+F_2004_results <- F_2004 %>%
+  arrange(desc(avgelite))
+print(xtable(head(F_2004_results[,1:5]),type="latex"))
+head(F_2004_results)
+head(F_2004_results)
+
+F_2004plot <- F_2004 %>%
+  filter(avgelite != 0)
+plot(F_2004plot$avgelite,F_2004plot$OPS)
+plot(F_2004$avgelite,F_2004$OPS)
+```
+
+within data error
+```{r}
+theta <- function(alphas,ages,elite,xs,agesd,elited){
+  inside = exp(as.numeric(alphas%*%xs + ages%*%agesd) + elite*elited+avg)/(1+exp(as.numeric(alphas%*%xs + ages%*%agesd)+elite*elited+avg))
+  val = inside
+  val
+}
+Compute_thetas <- function(ys,xs,agesd,elited,alphas,ages,elite){
+  thetas <- c()
+  for (x in 1:length(ys)){
+    t <- theta(alphas,ages,elite,as.vector(xs[x,]),as.vector(agesd[x,]),as.vector(elited[x,]))
+    thetas <- append(thetas,t)
+  }
+  thetas
+}
+ys <- F_2004$OPS
+xs <- as.matrix(F_2004[,7:15])
+agesd <- as.matrix(F_2004[,16:36])
+elited <- as.matrix(F_2004[,40])
+alphas <- colMeans(sims)[1:9]
+ages <- colMeans(sims)[10:30]
+elite <- colMeans(sims)[31]
+pred <- Compute_thetas(ys,xs,agesd,elited,alphas,ages,elite)
+
+mean(abs(pred - ys))*5
+
+
+
+
+
+```
+
+sample version 
+
+
+```{r}
+ys <- F_2004$OPS
+xs <- as.matrix(F_2004[,7:15])
+agesd <- as.matrix(F_2004[,16:36])
+errors <- c()
+for (x in 1:1000){
+  elited <- as.matrix(F_2004[,40])
+  alphas <- c(sample(sims[,1],1),sample(sims[,2],1),sample(sims[,3],1),sample(sims[,4],1),sample(sims[,5],1),sample(sims[,6],1),sample(sims[,7],1),sample(sims[,8],1),sample(sims[,9],1))
+  ages <- c(sample(sims[,10],1),sample(sims[,11],1),sample(sims[,12],1),sample(sims[,13],1),sample(sims[,14],1),sample(sims[,15],1),sample(sims[,16],1),sample(sims[,17],1),sample(sims[,18],1),sample(sims[,19],1),sample(sims[,20],1),sample(sims[,21],1),sample(sims[,22],1),sample(sims[,23],1),sample(sims[,24],1),sample(sims[,25],1),sample(sims[,26],1),sample(sims[,27],1),sample(sims[,28],1),sample(sims[,29],1),sample(sims[,30],1))
+  elite <- sample(sims[,31],1)
+  pred <- Compute_thetas(ys,xs,agesd,elited,alphas,ages,elite)
+  errors <- append(errors,mean(abs(pred - ys))*5)
+}
+tableactual <- table(quantile(errors))
+quantile(errors)
+tableactual
+```
+
+
+
+
+
+
+
+prediction data processing
+
+```{r}
+library(dplyr)
+F_2006 <- final %>%
+  filter(yearID == 2006) %>%
+  filter(G > 81) %>%
+  filter(AB > 10) %>%
+  filter(age <= 40)
+F_2006 <- F_2006 %>%
+  filter(playerID%in%F_2004$playerID) 
+
+F_2006 <- F_2006 %>%
+  select(OPS,PPs,teamID.x,age,playerID,yearID)
+F_2006 <- dummy_cols(F_2006, 
+                   select_columns = "PPs")
+pog <- to_dummy(as.character(F_2006$age),suffix=c("label"))
+F_2006 <- data.frame(F_2006,pog)
+len <- dim(F_2006)[1]
+F_2006$age_20 <- rep(0,len)
+F_2006$age_21 <- rep(0,len)
+F_2006$age_22 <- rep(0,len)
+F_2006$age_24 <- rep(0,len)
+F_2006 <- F_2006 %>% relocate(age_20, .after = PPs_G_ss)%>% relocate(age_21, .after = age_20)%>% relocate(age_22, .after = age_21)%>% relocate(age_24, .after = age._23)
+F_2006 <- F_2006[!duplicated(F_2006$playerID),]
+F_2004_for6 <- F_2004 %>%
+  filter(yearID==2005) %>%
+  filter(playerID%in%F_2006$playerID)
+F_2004_for6 <- F_2004_for6[!duplicated(F_2004_for6$playerID),]
+F_2006 <- F_2006 %>%
+  filter(playerID%in%F_2004_for6$playerID)
+
+F_2006$avgelite <- F_2004_for6$avgelite
+F_2006 <- F_2006%>% 
+  mutate(avgelite = avgelite*mean(simsnu[,3]) + (1-avgelite)*mean(simsnu[,2]))
+F_2006$OPS <- F_2006$OPS/5
+```
+
+
+
+
+prediction error
+```{r}
+ys <- F_2006$OPS
+xs <- as.matrix(F_2006[,7:15])
+agesd <- as.matrix(F_2006[,16:36])
+elited <- as.matrix(F_2006[,37])
+alphas <- colMeans(sims)[1:9]
+ages <- colMeans(sims)[10:30]
+elite <- colMeans(sims)[31]
+pred <- Compute_thetas(ys,xs,agesd,elited,alphas,ages,elite)
+
+mean(abs(pred - ys))*5
+```
+
+prediction error samples
+
+```{r}
+set.seed(1004)
+ys <- F_2006$OPS
+xs <- as.matrix(F_2006[,7:15])
+agesd <- as.matrix(F_2006[,16:36])
+elited <- as.matrix(F_2006[,37])
+errors <- c()
+for (x in 1:1000){
+  elited <- as.matrix(F_2004[,40])
+  alphas <- c(sample(sims[,1],1),sample(sims[,2],1),sample(sims[,3],1),sample(sims[,4],1),sample(sims[,5],1),sample(sims[,6],1),sample(sims[,7],1),sample(sims[,8],1),sample(sims[,9],1))
+  ages <- c(sample(sims[,10],1),sample(sims[,11],1),sample(sims[,12],1),sample(sims[,13],1),sample(sims[,14],1),sample(sims[,15],1),sample(sims[,16],1),sample(sims[,17],1),sample(sims[,18],1),sample(sims[,19],1),sample(sims[,20],1),sample(sims[,21],1),sample(sims[,22],1),sample(sims[,23],1),sample(sims[,24],1),sample(sims[,25],1),sample(sims[,26],1),sample(sims[,27],1),sample(sims[,28],1),sample(sims[,29],1),sample(sims[,30],1))
+  elite <- sample(sims[,31],1)
+  pred <- Compute_thetas(ys,xs,agesd,elited,alphas,ages,elite)
+  errors <- append(errors,mean(abs(pred - ys))*5)
+}
+quantile(errors)
+```
+
+
+
+
+
+
+
+
+
